@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Arbeitszeiterfassung</title>
+
+  <!-- React + ReactDOM (UMD) -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel for in-browser JSX transform -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- Tailwind (CDN) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide icons (UMD, data-lucide="...") -->
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+  <!-- SheetJS for Excel export -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+  <style>
+    html { scroll-behavior: smooth; }
+    body { min-height: 100vh; }
+    #errorBanner { display:none; }
+    #errorBanner.show { display:block; }
+  </style>
+</head>
+<body class="bg-gradient-to-br from-blue-50 via-white to-blue-50">
+  <div id="errorBanner" class="bg-red-600 text-white p-3 text-center text-sm"></div>
+  <div id="root"></div>
+
+  <!-- NOTE: data-presets IS REQUIRED so JSX compiles in-browser -->
+  <script type="text/babel" data-presets="env,react">
+    const { useState, useEffect, useRef } = React;
+
+    // ------- Helpers -------
+    const monthNames = ['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'];
+    const dayNames = ['Sonntag','Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag'];
+    const dayNamesShort = ['So','Mo','Di','Mi','Do','Fr','Sa'];
+
+    const getDaysInMonth = (m, y) => new Date(y, m + 1, 0).getDate();
+
+    function parseFlexibleTime(str) {
+      if (!str) return null;
+      let s = String(str).trim().replace(',', '.'); // support comma as decimal
+      if (!s) return null;
+      if (/^\d{1,4}$/.test(s)) {
+        if (s.length <= 2) { const hh = parseInt(s,10); if(hh>=0&&hh<24) return hh*60; return null; }
+        if (s.length === 3) { const hh=parseInt(s.slice(0,1),10), mm=parseInt(s.slice(1),10); if(hh>=0&&hh<24&&mm>=0&&mm<60) return hh*60+mm; return null; }
+        const hh=parseInt(s.slice(0,2),10), mm=parseInt(s.slice(2),10); if(hh>=0&&hh<24&&mm>=0&&mm<60) return hh*60+mm; return null;
+      }
+      if (/^\d{1,2}\.\d+$/.test(s)) { const f=parseFloat(s); if(!isNaN(f)) return Math.round(f*60); return null; }
+      const m = s.match(/^(\d{1,2})[:.](\d{1,2})$/);
+      if (m) { const hh=parseInt(m[1],10), mm=parseInt(m[2],10); if(hh>=0&&hh<24&&mm>=0&&mm<60) return hh*60+mm; return null; }
+      return null;
+    }
+
+    function pad2(n){ return String(n).padStart(2,'0'); }
+    function minutesToHHMM(mins){ const h=Math.floor(mins/60), m=mins%60; return `${pad2(h)}:${pad2(m)}`; }
+    function formatTimeDifference(totalMinutes){ const sign=totalMinutes<0?'-':'+'; const m=Math.abs(totalMinutes); return {sign, hours:Math.floor(m/60), minutes:m%60}; }
+
+    function ArbeitszeitTracker(){
+      const now = new Date();
+      const [selectedMonth, setSelectedMonth] = useState(now.getMonth());
+      const [selectedYear, setSelectedYear] = useState(now.getFullYear());
+      const [expandedDay, setExpandedDay] = useState(null);
+      const listRef = useRef(null);
+
+      const [workEntries, setWorkEntries] = useState(() => {
+        const saved = localStorage.getItem('arbeitszeitData');
+        return saved ? JSON.parse(saved) : {};
+      });
+
+            // Auto-open & scroll to today on mount or when month/year changes
+      useEffect(() => {
+        if (selectedMonth === now.getMonth() && selectedYear === now.getFullYear()) {
+          const today = now.getDate();
+          setExpandedDay(today);
+          setTimeout(() => {
+            const el = document.getElementById(`day-${today}`);
+            if (el) el.scrollIntoView({ block: 'center' });
+          }, 50);
+        }
+      }, [selectedMonth, selectedYear]);
+
+      // Lucide icons refresh after each render
+      useEffect(() => {
+        if (window.lucide && typeof window.lucide.createIcons === 'function') {
+          window.lucide.createIcons();
+        }
+      });
+
+      const updateEntryRaw = (day, field, value) => {
+        const key = `${selectedYear}-${selectedMonth}-${day}`;
+        setWorkEntries(prev => {
+          const updated = { ...prev, [key]: { ...prev[key], [field]: value } };
+          localStorage.setItem('arbeitszeitData', JSON.stringify(updated));
+          return updated;
+        });
+      };
+
+      const normalizeTimeField = (day, field, value) => {
+        const mins = parseFlexibleTime(value);
+        const normalized = mins == null ? '' : minutesToHHMM(mins);
+        updateEntryRaw(day, field, normalized);
+      };
+
+      const getEntry = (day) => {
+        const key = `${selectedYear}-${selectedMonth}-${day}`;
+        return workEntries[key] || {};
+      };
+
+      const calculateDifference = (entry) => {
+        const toMin = v => (v ? parseFlexibleTime(v) : null);
+        const start1 = toMin(entry.start1), end1 = toMin(entry.end1);
+        if (start1 == null || end1 == null) return 0;
+        let total = Math.max(0, end1 - start1);
+        const start2 = toMin(entry.start2), end2 = toMin(entry.end2);
+        if (start2 != null && end2 != null) total += Math.max(0, end2 - start2);
+        const start3 = toMin(entry.start3), end3 = toMin(entry.end3);
+        if (start3 != null && end3 != null) total += Math.max(0, end3 - start3);
+        return total - 480;
+      };
+
+      const calculateMonthlyTotal = () => {
+        const daysInMonth = getDaysInMonth(selectedMonth, selectedYear);
+        let total = 0;
+        for (let d = 1; d <= daysInMonth; d++) total += calculateDifference(getEntry(d));
+        return total;
+      };
+
+      
+      const calculateWorkedMinutes = (entry) => {
+        const toMin = v => (v ? parseFlexibleTime(v) : null);
+        const s1 = toMin(entry.start1), e1 = toMin(entry.end1);
+        const s2 = toMin(entry.start2), e2 = toMin(entry.end2);
+        const s3 = toMin(entry.start3), e3 = toMin(entry.end3);
+        let total = 0;
+        if (s1 != null && e1 != null) total += Math.max(0, e1 - s1);
+        if (s2 != null && e2 != null) total += Math.max(0, e2 - s2);
+        if (s3 != null && e3 != null) total += Math.max(0, e3 - s3);
+        return total;
+      };
+
+      const exportExcel = () => {
+        try {
+          if (!window.XLSX) { alert('A táblázat exporthoz szükséges könyvtár nem töltődött be. Ellenőrizd az internetkapcsolatot.'); return; }
+          const daysInMonth = getDaysInMonth(selectedMonth, selectedYear);
+          const rows = [];
+          rows.push(['Dátum','Nap','Start1','End1','Start2','End2','Start3','End3','Ledolgozott','Plusz/Mínusz']);
+          let totalWorked = 0;
+          for (let d = 1; d <= daysInMonth; d++) {
+            const entry = getEntry(d);
+            const worked = calculateWorkedMinutes(entry);
+            const diff = calculateDifference(entry);
+            totalWorked += worked;
+            const date = new Date(selectedYear, selectedMonth, d);
+            const dayName = date.toLocaleDateString('de-DE', { weekday: 'short' });
+            const dateStr = `${selectedYear}-${pad2(selectedMonth+1)}-${pad2(d)}`;
+            const sign = diff >= 0 ? '+' : '-';
+            const diffStr = `${sign}${minutesToHHMM(Math.abs(diff))}`;
+            rows.push([
+              dateStr,
+              dayName,
+              entry.start1 || '', entry.end1 || '',
+              entry.start2 || '', entry.end2 || '',
+              entry.start3 || '', entry.end3 || '',
+              minutesToHHMM(worked),
+              diffStr
+            ]);
+          }
+          const monthlyDiff = calculateMonthlyTotal();
+          const diffSign = monthlyDiff >= 0 ? '+' : '-';
+          rows.push([]);
+          rows.push(['Összesen ledolgozott idő', '', '', '', '', '', '', '', minutesToHHMM(totalWorked), '']);
+          rows.push(['Plusz/Mínusz összesen', '', '', '', '', '', '', '', '', `${diffSign}${minutesToHHMM(Math.abs(monthlyDiff))}`]);
+
+          const ws = XLSX.utils.aoa_to_sheet(rows);
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, ws, `${selectedYear}-${pad2(selectedMonth+1)}`);
+          const fname = `arbeitszeit_${selectedYear}-${pad2(selectedMonth+1)}.xlsx`;
+          XLSX.writeFile(wb, fname);
+        } catch (e) {
+          console.error(e);
+          alert('Hiba történt az Excel export közben.');
+        }
+      };
+const exportData = () => {
+        const dataStr = JSON.stringify(workEntries, null, 2);
+        const blob = new Blob([dataStr], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `arbeitszeit_backup_${new Date().toISOString().split('T')[0]}.json`;
+        a.click();
+      };
+
+      const importData = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            const imported = JSON.parse(ev.target.result);
+            setWorkEntries(imported);
+            localStorage.setItem('arbeitszeitData', JSON.stringify(imported));
+            alert('Daten erfolgreich importiert!');
+          } catch (err) {
+            alert('Fehler beim Importieren der Daten!');
+          }
+        };
+        reader.readAsText(file);
+      };
+
+      const clearAllData = () => {
+        if (confirm('Möchten Sie wirklich alle Daten löschen? Diese Aktion kann nicht rückgängig gemacht werden.')) {
+          setWorkEntries({});
+          localStorage.removeItem('arbeitszeitData');
+          alert('Alle Daten wurden gelöscht!');
+        }
+      };
+
+      const toggleDay = (day) => setExpandedDay(expandedDay === day ? null : day);
+
+      const RenderDays = () => {
+        const daysInMonth = getDaysInMonth(selectedMonth, selectedYear);
+        const nodes = [];
+        for (let day = 1; day <= daysInMonth; day++) {
+          const entry = getEntry(day);
+          const diff = calculateDifference(entry);
+          const { sign, hours, minutes } = formatTimeDifference(diff);
+          const hasEntry = entry.start1 && entry.end1;
+          const date = new Date(selectedYear, selectedMonth, day);
+          const dow = date.getDay();
+          const isWeekend = dow === 0 || dow === 6;
+          const isExpanded = expandedDay === day;
+
+          nodes.push(
+            <div key={day} id={`day-${day}` } className="mb-3">
+              <div
+                onClick={() => toggleDay(day)}
+                className={`cursor-pointer border-2 rounded-xl p-4 shadow-md transition-all hover:shadow-xl ${isWeekend ? 'bg-gradient-to-r from-gray-50 to-gray-100 border-gray-300' : 'bg-gradient-to-r from-white to-blue-50 border-blue-200'} ${isExpanded ? 'ring-4 ring-blue-300' : ''}`}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-4">
+                    <div className="text-center">
+                      <div className="text-3xl font-bold text-gray-800">{day}</div>
+                      <div className="text-xs text-gray-500 font-semibold">{dayNamesShort[dow]}</div>
+                    </div>
+                    <div>
+                      <div className="text-lg font-semibold text-gray-700">{dayNames[dow]}</div>
+                      <div className="text-sm text-gray-500">{day}. {monthNames[selectedMonth]} {selectedYear}</div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-4">
+                    {hasEntry && (
+                      <div className={`px-4 py-2 rounded-lg font-bold text-lg ${diff >= 0 ? 'bg-green-100 text-green-700 border-2 border-green-300' : 'bg-red-100 text-red-700 border-2 border-red-300'}`}>
+                        <i data-lucide={diff >= 0 ? 'trending-up' : 'trending-down'} className="inline w-5 h-5 mr-1"></i>
+                        {sign}{hours}h {minutes}min
+                      </div>
+                    )}
+                    <i data-lucide={isExpanded ? 'chevron-up' : 'chevron-down'} className="w-8 h-8 text-blue-600"></i>
+                  </div>
+                </div>
+              </div>
+
+              {isExpanded && (
+                <div className="mt-3 bg-white border-2 border-blue-300 rounded-xl p-6 shadow-xl">
+                  <h3 className="text-lg font-bold text-gray-800 mb-4 flex items-center gap-2">
+                    <i data-lucide="clock" className="w-5 h-5 text-blue-600"></i>
+                    Arbeitszeiten eingeben
+                  </h3>
+
+                  <div className="space-y-4">
+                    {[1,2,3].map(idx => (
+                      <div key={idx} className="flex items-center gap-3">
+                        <span className="text-gray-600 font-semibold w-24">{idx}. Zeitraum:</span>
+                        <input
+                          type="text"
+                          placeholder={idx===1 ? "07:00" : "Start"}
+                          value={entry[`start${idx}`] || ''}
+                          onChange={(e) => updateEntryRaw(day, `start${idx}`, e.target.value)}
+                          onBlur={(e) => normalizeTimeField(day, `start${idx}`, e.target.value)}
+                          autoComplete="off"
+                          className="w-28 px-4 py-2 text-lg border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none transition"
+                        />
+                        <span className="text-2xl text-gray-400 font-bold">→</span>
+                        <input
+                          type="text"
+                          placeholder={idx===1 ? "12:00" : "Ende"}
+                          value={entry[`end${idx}`] || ''}
+                          onChange={(e) => updateEntryRaw(day, `end${idx}`, e.target.value)}
+                          onBlur={(e) => normalizeTimeField(day, `end${idx}`, e.target.value)}
+                          autoComplete="off"
+                          className="w-28 px-4 py-2 text-lg border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none transition"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {hasEntry && (
+                    <div className={`mt-6 p-4 rounded-lg ${diff >= 0 ? 'bg-green-50 border-2 border-green-300' : 'bg-red-50 border-2 border-red-300'}`}>
+                      <div className="flex items-center justify-between">
+                        <span className="text-gray-700 font-semibold">Differenz zu 8 Stunden:</span>
+                        <span className={`text-2xl font-bold ${diff >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                          {sign}{hours}h {minutes}min
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        }
+        return nodes;
+      };
+
+      const monthlyTotal = calculateMonthlyTotal();
+      const { sign: totalSign, hours: totalHours, minutes: totalMinutes } = formatTimeDifference(monthlyTotal);
+
+      return (
+        <div>
+          {/* Header */}
+          <div className="bg-gradient-to-r from-blue-600 to-blue-800 text-white shadow-2xl">
+            <div className="max-w-5xl mx-auto px-6 py-8">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h1 className="text-4xl font-bold mb-2">Pertl Präzisionstechnik</h1>
+                  <p className="text-blue-100 text-lg">Arbeitszeiterfassung</p>
+                </div>
+                <i data-lucide="clock" className="w-16 h-16 opacity-80"></i>
+              </div>
+            </div>
+          </div>
+
+          <div className="max-w-5xl mx-auto px-6 py-8">
+            {/* Control Panel */}
+            <div className="bg-white rounded-2xl shadow-xl p-6 mb-8 border-2 border-blue-100">
+              <div className="flex items-center justify-between flex-wrap gap-4 mb-6">
+                <div className="flex gap-3">
+                  <select
+                    value={selectedMonth}
+                    onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
+                    className="px-5 py-3 border-2 border-blue-300 rounded-xl text-lg font-semibold focus:border-blue-500 focus:outline-none transition"
+                  >
+                    {monthNames.map((name, idx) => (
+                      <option key={idx} value={idx}>{name}</option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={selectedYear}
+                    onChange={(e) => setSelectedYear(parseInt(e.target.value))}
+                    className="px-5 py-3 border-2 border-blue-300 rounded-xl text-lg font-semibold focus:border-blue-500 focus:outline-none transition"
+                  >
+                    {[2023, 2024, 2025, 2026].map(y => (
+                      <option key={y} value={y}>{y}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex gap-3 flex-wrap">
+                  <button
+                    onClick={exportData}
+                    className="px-5 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition flex items-center gap-2 shadow-lg hover:shadow-xl font-semibold"
+                  >
+                    <i data-lucide="download" className="w-5 h-5"></i>
+                    Exportieren
+                  </button>
+                  <button
+                    onClick={exportExcel}
+                    className="px-5 py-3 bg-amber-600 text-white rounded-xl hover:bg-amber-700 transition flex items-center gap-2 shadow-lg hover:shadow-xl font-semibold"
+                  >
+                    <i data-lucide="file-spreadsheet" className="w-5 h-5"></i>
+                    Excel
+                  </button>
+                  <label className="px-5 py-3 bg-green-600 text-white rounded-xl hover:bg-green-700 transition cursor-pointer flex items-center gap-2 shadow-lg hover:shadow-xl font-semibold">
+                    <i data-lucide="upload" className="w-5 h-5"></i>
+                    Importieren
+                    <input type="file" accept=".json" onChange={importData} className="hidden"/>
+                  </label>
+                  <button
+                    onClick={clearAllData}
+                    className="px-5 py-3 bg-red-600 text-white rounded-xl hover:bg-red-700 transition flex items-center gap-2 shadow-lg hover:shadow-xl font-semibold"
+                  >
+                    <i data-lucide="trash-2" className="w-5 h-5"></i>
+                    Löschen
+                  </button>
+                </div>
+              </div>
+
+              {/* Monthly Summary */}
+              <div className={`rounded-xl p-6 shadow-lg ${monthlyTotal >= 0 ? 'bg-gradient-to-r from-green-50 to-green-100 border-2 border-green-300' : 'bg-gradient-to-r from-red-50 to-red-100 border-2 border-red-300'}`}>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <i data-lucide="calendar" className={`w-8 h-8 ${monthlyTotal >= 0 ? 'text-green-600' : 'text-red-600'}`}></i>
+                    <span className="text-xl font-bold text-gray-800">Monatsbilanz {monthNames[selectedMonth]} {selectedYear}:</span>
+                  </div>
+                  <div className={`flex items-center gap-3 text-3xl font-bold ${monthlyTotal >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                    <i data-lucide={monthlyTotal >= 0 ? 'trending-up' : 'trending-down'} className="w-8 h-8"></i>
+                    <span>{totalSign}{totalHours}h {totalMinutes}min</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Days List */}
+            <div ref={listRef} className="space-y-3">
+              <RenderDays />
+            </div>
+
+            {/* Instructions */}
+            <div className="mt-8 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-2xl p-6 shadow-lg border-2 border-blue-200">
+              <h3 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
+                <i data-lucide="info" className="w-6 h-6 text-blue-600"></i>
+                Anleitung
+              </h3>
+              <ul className="space-y-2 text-gray-700">
+                <li className="flex items-start gap-2">
+                  <span className="text-blue-600 font-bold">•</span>
+                  <span>Klicken Sie auf einen Tag, um die Eingabefelder zu öffnen</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="text-blue-600 font-bold">•</span>
+                  <span>Geben Sie Zeiten flexibel ein: z.B. 7 → 07:00, 730 → 07:30, 7.5 → 07:30</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="text-blue-600 font-bold">•</span>
+                  <span>Bis zu 3 Zeiträume pro Tag</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="text-blue-600 font-bold">•</span>
+                  <span>Sollzeit: 8 Stunden (480 Minuten) pro Tag</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="text-green-600 font-bold">•</span>
+                  <span><strong className="text-green-600">Grün</strong> = Überstunden (Plus)</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="text-red-600 font-bold">•</span>
+                  <span><strong className="text-red-600">Rot</strong> = Minusstunden (Minus)</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    try{
+      const root = ReactDOM.createRoot(document.getElementById('root'));
+      root.render(<ArbeitszeitTracker />);
+    } catch (err){
+      const banner = document.getElementById('errorBanner');
+      banner.textContent = 'Render-Fehler: ' + (err && err.message ? err.message : String(err));
+      banner.className = 'show bg-red-600 text-white p-3 text-center text-sm';
+      console.error(err);
+    }
+  </script>
+
+<script>
+  // Minimal fallback if CDNs fail so you don't see a blank page
+  window.addEventListener('load', function(){
+    setTimeout(function(){
+      if (!(window.React && window.ReactDOM && window.Babel)) {
+        var b = document.createElement('div');
+        b.style.cssText = "position:fixed;inset:12px;z-index:99999;padding:12px 14px;border-radius:10px;border:1px solid #fecaca;background:#fef2f2;color:#7f1d1d;font:14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;";
+        b.innerHTML = "Nem tölthető be néhány külső script (React/Babel). Kérlek próbáld a <strong>standalone</strong> verziót: <a href='arbeitszeit_modern_standalone_v2.html' style='color:#991b1b;text-decoration:underline'>arbeitszeit_modern_standalone_v2.html</a>";
+        document.body.appendChild(b);
+      }
+    }, 700);
+  });
+</script>
+
+
+<!-- Non-invasive OCR injector (vanilla JS, loads libs on demand) -->
+<script>
+(function(){
+  function lazyLoadScript(src){
+    return new Promise(function(resolve, reject){
+      var s = document.createElement('script');
+      s.src = src; s.async = true; s.onload = resolve;
+      s.onerror = function(){ reject(new Error('Failed to load '+src)); };
+      document.head.appendChild(s);
+    });
+  }
+
+  async function ensureOcrLibs(){
+    if (!window.heic2any){
+      await lazyLoadScript('https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js');
+    }
+    if (!(window.Tesseract && window.Tesseract.recognize)){
+      await lazyLoadScript('https://cdn.jsdelivr.net/npm/tesseract.js@4.0.2/dist/tesseract.min.js');
+    }
+  }
+
+  function findToolbar(){
+    // match the first toolbar that contains the Exportieren/Importieren buttons
+    var candidates = document.querySelectorAll('div.flex.gap-3');
+    for (var i=0;i<candidates.length;i++){
+      if (/Exportieren|Importieren/.test(candidates[i].textContent)) return candidates[i];
+    }
+    return null;
+  }
+
+  function injectButton(){
+    var bar = findToolbar();
+    if (!bar || document.getElementById('ocrInputFile')) return;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Foto (OCR)';
+    btn.title = 'Foto der Monatsliste scannen und Zeiten übernehmen';
+    btn.style.cssText = 'padding:12px 20px;border-radius:12px;background:#4f46e5;color:#fff;font-weight:600;box-shadow:0 4px 12px rgba(0,0,0,.15);';
+    btn.addEventListener('mouseenter', function(){ btn.style.background = '#4338ca'; });
+    btn.addEventListener('mouseleave', function(){ btn.style.background = '#4f46e5'; });
+    btn.addEventListener('click', onOcrClick);
+    var input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*,.heic'; input.id = 'ocrInputFile'; input.style.display='none';
+    bar.appendChild(btn);
+    bar.appendChild(input);
+  }
+
+  async function onOcrClick(){
+    try{
+      await ensureOcrLibs();
+    }catch(e){
+      alert('OCR-Bibliotheken konnten nicht geladen werden.');
+      return;
+    }
+    var fileInput = document.getElementById('ocrInputFile');
+    if (!fileInput) return;
+    fileInput.value='';
+    fileInput.onchange = function(ev){
+      var file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      processImage(file);
+    };
+    fileInput.click();
+  }
+
+  async function processImage(file){
+    var blob = file;
+    if (/heic$/i.test(file.name) || file.type === 'image/heic' || file.type === 'image/heif'){
+      try{
+        var converted = await window.heic2any({ blob:file, toType:'image/jpeg', quality:0.92 });
+        blob = (converted instanceof Blob) ? converted : converted[0];
+      }catch(e){
+        console.warn('HEIC-Konvertierung fehlgeschlagen, versuche OCR auf Originaldatei.', e);
+      }
+    }
+    try{
+      var res = await window.Tesseract.recognize(blob, 'deu+eng', {
+        tessedit_char_whitelist: '0123456789.:/- ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜabcdefghijklmnopqrstuvwxyzäöü'
+      });
+      var text = res && res.data && res.data.text ? res.data.text : '';
+      var count = applyOcr(text);
+      alert(count > 0 ? ('OCR erfolgreich: '+count+' Tage aktualisiert.') : 'Keine passenden Einträge gefunden.');
+    }catch(err){
+      console.error(err);
+      alert('Fehler bei der Texterkennung.');
+    }
+  }
+
+  function applyOcr(rawText){
+    if (!rawText) return 0;
+    var lines = rawText.split(/\r?\n/).map(function(s){return s.trim();}).filter(Boolean);
+    var updated = 0;
+
+    // Determine current month/year from dropdowns (readable text)
+    var selects = document.querySelectorAll('select');
+    var monthSel = selects[0], yearSel = selects[1];
+    var m = monthSel ? (monthSel.selectedIndex) : (new Date().getMonth());
+    var y = yearSel ? parseInt(yearSel.value, 10) : (new Date().getFullYear());
+    var m2 = String(m+1).padStart(2,'0'), y2 = String(y).slice(-2);
+
+    function norm(s){ return s.replace(/[Oo]/g,'0').replace(/l/g,'1'); }
+
+    for (var d=1; d<=31; d++){
+      var dd = String(d).padStart(2,'0');
+      var rx1 = new RegExp('(^|\\s)'+dd+'\\.(?:'+(m+1)+'|'+m2+')(?:[.\\-/](?:'+y+'|'+y2+'))?', 'i');
+      var rx2 = new RegExp('^(?:'+d+')\\b', 'i');
+      var idx = -1;
+      for (var i=0;i<lines.length;i++){ if (rx1.test(lines[i]) || rx2.test(lines[i])) { idx=i; break; } }
+      if (idx === -1) continue;
+      var chunk = norm([lines[idx], lines[idx+1]||'', lines[idx+2]||''].join(' '));
+
+      var times = [];
+      var reTime = /\b([01]?\d|2[0-3])[:.][0-5]\d\b/g, mobj;
+      while ((mobj = reTime.exec(chunk)) !== null){ times.push(mobj[0].replace('.',':')); }
+      if (times.length < 2) continue;
+      var pairs = [];
+      for (var t=0; t+1<times.length && pairs.length<3; t+=2){ pairs.push([times[t], times[t+1]]); }
+      if (!pairs.length) continue;
+
+      // Prefer calling React state updater if available on window
+      var wrote = false;
+      if (window.updateEntryRaw) {
+        pairs.forEach(function(p, i){
+          window.updateEntryRaw(d, 'start'+(i+1), p[0]);
+          window.updateEntryRaw(d, 'end'+(i+1), p[1]);
+        });
+        for (var k=pairs.length+1;k<=3;k++){
+          window.updateEntryRaw(d, 'start'+k, '');
+          window.updateEntryRaw(d, 'end'+k, '');
+        }
+        wrote = true;
+      }
+      if (!wrote){
+        // Fallback: locate the day's inputs by id and set values + dispatch input events
+        var card = document.getElementById('day-'+d);
+        if (!card) continue;
+        var inputs = card.querySelectorAll('input[type="text"]');
+        // inputs order assumed: start1,end1,start2,end2,start3,end3
+        for (var pi=0; pi<3; pi++){
+          var sIdx = pi*2, eIdx = pi*2+1;
+          if (pairs[pi]){
+            if (inputs[sIdx]) { inputs[sIdx].value = pairs[pi][0]; inputs[sIdx].dispatchEvent(new Event('input', {bubbles:true})); }
+            if (inputs[eIdx]) { inputs[eIdx].value = pairs[pi][1]; inputs[eIdx].dispatchEvent(new Event('input', {bubbles:true})); }
+          }else{
+            if (inputs[sIdx]) { inputs[sIdx].value = ''; inputs[sIdx].dispatchEvent(new Event('input', {bubbles:true})); }
+            if (inputs[eIdx]) { inputs[eIdx].value = ''; inputs[eIdx].dispatchEvent(new Event('input', {bubbles:true})); }
+          }
+        }
+      }
+      updated++;
+    }
+    return updated;
+  }
+
+  
+  // Also add a floating action button so it's always visible
+  function injectFab(){
+    if (document.getElementById('ocrFabBtn')) return;
+    var fab = document.createElement('button');
+    fab.id = 'ocrFabBtn';
+    fab.type = 'button';
+    fab.setAttribute('aria-label','Foto (OCR)');
+    fab.title = 'Foto (OCR)';
+    fab.textContent = '📷';
+    fab.style.cssText = 'position:fixed;right:16px;bottom:16px;width:56px;height:56px;border-radius:50%;'
+      + 'background:#4f46e5;color:#fff;font-size:24px;line-height:56px;text-align:center;'
+      + 'box-shadow:0 8px 24px rgba(0,0,0,.25);z-index:9999;border:none;cursor:pointer;';
+    fab.addEventListener('mouseenter', function(){ fab.style.background='#4338ca'; });
+    fab.addEventListener('mouseleave', function(){ fab.style.background='#4f46e5'; });
+    fab.addEventListener('click', onOcrClick);
+    document.body.appendChild(fab);
+  }
+
+  document.addEventListener('DOMContentLoaded', function(){
+    injectButton();
+    injectFab();
+  });
+
+})();
+</script>
+</body>
+</html>
